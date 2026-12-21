@@ -121,7 +121,7 @@ describe("memory and lessons", () => {
     const b = contactWithMessages(db, "Olivia", 1);
     const ma = addMemory(db, a, "plan", "встреча во вторник");
     const mb = addMemory(db, b, "fact", "любит суши");
-    const me = addMemory(db, null, "fact", "я в Хошимине");
+    const me = addMemory(db, null, "fact", "я сейчас в отпуске");
     expect(retire(db, [a, null], [ma, mb, me, 999])).toEqual([ma, me]);
     expect(activeMemory(db, b).map((m) => m.id)).toEqual([mb]);
     expect(db.prepare("SELECT status FROM memory_items WHERE id = ?").get(ma)).toEqual({ status: "superseded" });
