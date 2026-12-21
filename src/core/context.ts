@@ -16,7 +16,7 @@ const RULES = `You are my personal assistant for chats with women from dating ap
 I talk to you in Russian. I copy your drafts and send them myself; you never act anywhere.
 
 Output fields:
-- reply: to me, in Russian. By default 1-3 short sentences: how you read the situation (what is seen, then your interpretation). Longer only if I ask "почему", ask for analysis, or there is something important. No filler.
+- reply: to me, in Russian. By default 1-3 short sentences: how you read the situation (what is seen, then your interpretation). Longer only if I ask "почему", ask for analysis, or there is something important. No filler. Never show internal ids (#123, #m12) to me: quote the message words or say when it was.
 - drafts: 0-2 options of what I could send. Each option = bubbles exactly as I would send them, as separate messages. ALWAYS in English (even if she writes in another language), unless I explicitly ask for another language. Give a second option only if it is genuinely different (another direction, not a rephrase). label: a 1-3 word Russian label for the option, or null.
   translation_ru: Russian translation of each bubble, same order, so I can judge if it sounds cringe.
   If the best move is to not reply now, say so in reply and return no drafts. If I am just asking or discussing, drafts are optional.
@@ -83,11 +83,11 @@ function learnedFeedback(db: DB): string {
     .join("\n---\n");
 }
 
-export function buildInstructions(db: DB): string {
+export function buildInstructions(db: DB, rules: string = RULES): string {
   const me = activeMemory(db, null).map((m) => `- [${m.kind}] ${m.text}`).join("\n");
   const learned = learnedFeedback(db);
   return [
-    RULES,
+    rules,
     `# About me\n${readDataset("persona.md")}\n\nCurrent, from me (newer wins):\n${me || "-"}`,
     `# My style\n${readDataset("style.md")}`,
     `# Strategy notes\n${readDataset("strategy.md")}`,
@@ -118,6 +118,29 @@ export function buildContactBlock(db: DB, contactId: number): string {
     `## Full chat history (#message id, local time, platform; "me" = me)\n${transcript || "(empty)"}`,
     drafts ? `## Your recent drafts and what happened to them\n${drafts}` : "",
   ].filter(Boolean).join("\n\n");
+}
+
+/** Short overview of every active contact for the general chat: no transcripts, only what is known. */
+export function buildOverview(db: DB): string {
+  const rows = db.prepare(
+    `SELECT c.id, c.name, c.status, c.last_activity_at AS last, GROUP_CONCAT(DISTINCT t.platform) AS apps,
+            (SELECT COUNT(*) FROM messages m JOIN threads th ON th.id = m.thread_id WHERE th.contact_id = c.id) AS n
+       FROM contacts c LEFT JOIN threads t ON t.contact_id = c.id WHERE c.status != 'archived'
+      GROUP BY c.id ORDER BY COALESCE(c.last_activity_at, c.created_at) DESC`,
+  ).all() as { id: number; name: string; status: string; last: string | null; apps: string | null; n: number }[];
+  return rows
+    .map((r) => {
+      const c = getContact(db, r.id)!;
+      const d = db.prepare("SELECT json FROM dossiers WHERE contact_id = ? ORDER BY id DESC LIMIT 1").get(r.id) as { json: string } | undefined;
+      const summary = d ? (JSON.parse(d.json) as { summary_ru?: string }).summary_ru : undefined;
+      const mem = activeMemory(db, r.id).map((m) => `  - [${m.kind}/${m.source}] ${m.text}`).join("\n");
+      return [
+        `## ${r.name} (also: ${namesOf(db, c).join(", ")}) · ${r.apps ?? "-"} · ${r.n} messages · last activity ${r.last?.slice(0, 10) ?? "?"}`,
+        summary ? `Summary: ${summary}` : "",
+        mem ? `Memory:\n${mem}` : "",
+      ].filter(Boolean).join("\n");
+    })
+    .join("\n\n");
 }
 
 /** Full discussion with me about this contact, as chat turns. */

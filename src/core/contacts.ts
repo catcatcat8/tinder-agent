@@ -1,5 +1,5 @@
 import type { DB } from "../db/db.ts";
-import { normalize } from "./text.ts";
+import { nameScore } from "./names.ts";
 
 export interface Contact { id: number; name: string; status: string; aliases: string[]; last_activity_at: string | null }
 
@@ -19,22 +19,27 @@ export function namesOf(db: DB, c: Contact): string[] {
   return [...new Set([c.name, ...c.aliases, ...shown])];
 }
 
-const key = (s: string) => normalize(s).replace(/ /g, "") || s.trim();
-
+/** Strict enough to identify a person from a screenshot header: same name in any script, or a longer form. */
 export function nameMatches(a: string, b: string): boolean {
-  const x = key(a);
-  const y = key(b);
-  if (!x || !y) return false;
-  if (x === y) return true;
-  // "Phuong Anh Tran" vs "Phuong Anh"; avoid tiny prefixes
-  const [s, l] = x.length < y.length ? [x, y] : [y, x];
-  return s.length >= 3 && l.startsWith(s);
+  return nameScore(a, b) === 2;
 }
 
-/** Contacts mentioned by name in free text (caption, /c argument). */
-export function findByName(db: DB, query: string): Contact[] {
+/**
+ * Contacts mentioned by name in what I typed (caption, /c argument).
+ * sure = same name / other script / case ending; probable = typo-level match, to be confirmed by me.
+ */
+export function searchByName(db: DB, query: string): { sure: Contact[]; probable: Contact[] } {
   const words = query.split(/[\s,.!?:;()"«»]+/).filter(Boolean);
-  return listContacts(db, true).filter((c) => namesOf(db, c).some((n) => nameMatches(n, query) || words.some((w) => nameMatches(n, w))));
+  const scored = listContacts(db, true).map((c) => ({
+    c,
+    score: Math.max(0, ...namesOf(db, c).flatMap((n) => [nameScore(n, query), ...words.map((w) => nameScore(n, w))])),
+  }));
+  return { sure: scored.filter((x) => x.score === 2).map((x) => x.c), probable: scored.filter((x) => x.score === 1).map((x) => x.c) };
+}
+
+/** Only sure matches: safe for routing screenshots and writing memory. */
+export function findByName(db: DB, query: string): Contact[] {
+  return searchByName(db, query).sure;
 }
 
 export function createContact(db: DB, name: string): number {

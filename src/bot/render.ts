@@ -5,6 +5,7 @@ export const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;")
 
 export interface Header {
   name: string;
+  icon?: string;
   app?: string;
   isNew?: boolean;
   added?: number;
@@ -16,10 +17,10 @@ const short = (s: string, n = 60) => (s.length > n ? s.slice(0, n - 1) + "…" :
 
 export function renderTurn(h: Header, r: TurnResult): { html: string; plain: string } {
   const head = [
-    `💬 <b>${esc(h.name)}</b>`,
+    `${h.icon ?? "💬"} <b>${esc(h.name)}</b>`,
     h.app ? esc(h.app) : "",
     h.isNew ? "🆕" : "",
-    h.added !== undefined ? (h.added ? `+${h.added} новых${h.lastIncoming ? ` (последнее: «${esc(short(h.lastIncoming))}»)` : ""}` : "новых нет") : "",
+    h.added !== undefined ? (h.added ? `+${h.added} ${h.added % 10 === 1 && h.added % 100 !== 11 ? "новое" : "новых"}${h.lastIncoming ? ` (последнее: «${esc(short(h.lastIncoming))}»)` : ""}` : "новых нет") : "",
   ].filter(Boolean).join(" · ");
   const html: string[] = [head];
   const plain: string[] = [head.replace(/<[^>]+>/g, "")];
@@ -43,11 +44,17 @@ export function renderTurn(h: Header, r: TurnResult): { html: string; plain: str
       html.push(`<b>${esc(d.label ?? `Вариант ${i + 1}`)}</b>`);
       plain.push(`[${d.label ?? `Вариант ${i + 1}`}]`);
     }
-    for (const b of d.bubbles) {
+    // Translation under each bubble; if the model returned a different count, all of it after the last one.
+    const perBubble = d.translation_ru.length === d.bubbles.length;
+    d.bubbles.forEach((b, j) => {
       html.push(`<code>${esc(b)}</code>`);
       plain.push(b);
-    }
-    if (d.translation_ru.length) {
+      if (perBubble && d.translation_ru[j]) {
+        html.push(`↳ <i>${esc(d.translation_ru[j]!)}</i>`);
+        plain.push(`↳ ${d.translation_ru[j]}`);
+      }
+    });
+    if (!perBubble && d.translation_ru.length) {
       html.push(`↳ <i>${esc(d.translation_ru.join(" / "))}</i>`);
       plain.push(`↳ ${d.translation_ru.join(" / ")}`);
     }

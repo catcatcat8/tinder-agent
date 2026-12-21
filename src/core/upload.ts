@@ -1,12 +1,12 @@
 /** Upload pipeline: extract → resolve contact → merge → reconcile → turn. */
-import type { DB } from "../db/db.ts";
+import { tx, type DB } from "../db/db.ts";
 import { extractScreens, type Extraction, type Screenshot } from "./extract.ts";
 import { resolveContact, pickThread } from "./resolve.ts";
 import { createContact, getContact, threadFor, type Contact } from "./contacts.ts";
 import { mergeIntoThread, mergeScreens, type Msg } from "./merge.ts";
-import { reconcile, type ReconcileResult } from "./reconcile.ts";
+import { reconcile, unreconcile, type ReconcileResult } from "./reconcile.ts";
 import { runTurn, type TurnOutcome } from "./turn.ts";
-import { setSetting } from "./settings.ts";
+import { getSetting, setSetting } from "./settings.ts";
 import { normalize } from "./text.ts";
 
 export interface UploadRow {
@@ -128,10 +128,13 @@ export async function processUpload(db: DB, uploadId: number, forced?: { contact
   const notes: string[] = [];
   let added = 0;
   let newIds: number[] = [];
+  let gap = false;
+  const lastSeqBefore = (db.prepare("SELECT MAX(seq) AS s FROM messages WHERE thread_id = ?").get(threadId) as { s: number | null }).s;
   if (incoming.length) {
     const res = mergeIntoThread(db, threadId, incoming, `upload:${uploadId}`);
     added = res.added;
     newIds = res.newIds;
+    gap = res.gap;
     if (res.gap) notes.push("не нашёл пересечения с сохранённой перепиской — добавил после разрыва. Если это более ранняя история, /undo");
     if (res.ignored) notes.push(`${res.ignored} сообщ. не совпали с сохранёнными в той же части переписки — оставил сохранённые`);
   }
@@ -140,9 +143,11 @@ export async function processUpload(db: DB, uploadId: number, forced?: { contact
   }
 
   const added_rows = newIds.length
-    ? (db.prepare(`SELECT id, sender, text FROM messages WHERE id IN (${newIds.map(() => "?").join(",")}) ORDER BY seq`).all(...newIds) as { id: number; sender: string; text: string }[])
+    ? (db.prepare(`SELECT id, seq, sender, text FROM messages WHERE id IN (${newIds.map(() => "?").join(",")}) ORDER BY seq`).all(...newIds) as { id: number; seq: number; sender: string; text: string }[])
     : [];
-  const myNew = added_rows.filter((m) => m.sender === "me").map((m) => m.text);
+  // Only my messages that landed after this chat's stored history can be replies to my drafts.
+  // A new empty thread or no overlap (gap): the order is a guess, so no learning from it.
+  const myNew = gap || lastSeqBefore === null ? [] : added_rows.filter((m) => m.sender === "me" && m.seq > lastSeqBefore).map((m) => m.text);
   let rec: ReconcileResult | undefined;
   if (myNew.length) rec = reconcile(db, contactId, myNew);
   const recNote = rec
@@ -151,7 +156,7 @@ export async function processUpload(db: DB, uploadId: number, forced?: { contact
   if (recNote) notes.push(recNote);
 
   db.prepare("UPDATE uploads SET status = 'done', contact_id = ?, thread_id = ?, stats_json = ? WHERE id = ?").run(
-    contactId, threadId, JSON.stringify({ added, newIds }), uploadId,
+    contactId, threadId, JSON.stringify({ added, newIds, reconciled: rec ? { changed: rec.changed, feedbackId: rec.feedbackId } : undefined }), uploadId,
   );
   setSetting(db, "current_contact_id", String(contactId));
 
@@ -177,29 +182,36 @@ export async function processUpload(db: DB, uploadId: number, forced?: { contact
 
 /** Roll back the last finished upload: its messages, profile and the turn about it. */
 export function undoLastUpload(db: DB): { uploadId: number; contactName: string; removed: number } | undefined {
-  const u = db.prepare("SELECT id, contact_id FROM uploads WHERE status = 'done' ORDER BY id DESC LIMIT 1").get() as { id: number; contact_id: number } | undefined;
+  const u = db.prepare("SELECT id, contact_id, stats_json FROM uploads WHERE status = 'done' ORDER BY id DESC LIMIT 1").get() as { id: number; contact_id: number; stats_json: string | null } | undefined;
   if (!u) return undefined;
-  const removed = Number(db.prepare("DELETE FROM messages WHERE source_ref = ?").run(`upload:${u.id}`).changes);
-  db.prepare("DELETE FROM profiles WHERE upload_id = ?").run(u.id);
-  const userTurn = db.prepare("SELECT id FROM turns WHERE upload_id = ? ORDER BY id LIMIT 1").get(u.id) as { id: number } | undefined;
-  if (userTurn) {
-    const next = db.prepare("SELECT id FROM turns WHERE contact_id = ? AND id > ? AND role = 'assistant' ORDER BY id LIMIT 1").get(u.contact_id, userTurn.id) as { id: number } | undefined;
-    if (next) {
-      db.prepare("UPDATE drafts SET status = 'discarded' WHERE turn_id = ?").run(next.id);
-      db.prepare("DELETE FROM turns WHERE id = ?").run(next.id);
-    }
-    db.prepare("DELETE FROM turns WHERE id = ?").run(userTurn.id);
-  }
-  db.prepare("UPDATE uploads SET status = 'reverted' WHERE id = ?").run(u.id);
-  // A contact created by this upload and now empty goes away too.
-  const left = db.prepare("SELECT COUNT(*) AS n FROM messages m JOIN threads t ON t.id = m.thread_id WHERE t.contact_id = ?").get(u.contact_id) as { n: number };
+  const stats = u.stats_json ? (JSON.parse(u.stats_json) as { reconciled?: { changed: number[]; feedbackId?: number } }) : {};
   const name = getContact(db, u.contact_id)?.name ?? "?";
-  const otherUploads = db.prepare("SELECT COUNT(*) AS n FROM uploads WHERE contact_id = ? AND status = 'done'").get(u.contact_id) as { n: number };
-  if (left.n === 0 && otherUploads.n === 0) {
-    for (const t of ["turns", "drafts", "feedback", "memory_items", "profiles", "dossiers"]) db.prepare(`DELETE FROM ${t} WHERE contact_id = ?`).run(u.contact_id);
-    db.prepare("DELETE FROM threads WHERE contact_id = ?").run(u.contact_id);
-    db.prepare("UPDATE uploads SET contact_id = NULL WHERE contact_id = ?").run(u.contact_id);
-    db.prepare("DELETE FROM contacts WHERE id = ?").run(u.contact_id);
-  }
-  return { uploadId: u.id, contactName: name, removed };
+  // All or nothing: a half-undone upload would leave the history inconsistent.
+  return tx(db, () => {
+    if (stats.reconciled) unreconcile(db, stats.reconciled);
+    const removed = Number(db.prepare("DELETE FROM messages WHERE source_ref = ?").run(`upload:${u.id}`).changes);
+    db.prepare("DELETE FROM profiles WHERE upload_id = ?").run(u.id);
+    const userTurn = db.prepare("SELECT id FROM turns WHERE upload_id = ? ORDER BY id LIMIT 1").get(u.id) as { id: number } | undefined;
+    if (userTurn) {
+      const next = db.prepare("SELECT id FROM turns WHERE contact_id = ? AND id > ? AND role = 'assistant' ORDER BY id LIMIT 1").get(u.contact_id, userTurn.id) as { id: number } | undefined;
+      if (next) {
+        db.prepare("UPDATE drafts SET status = 'discarded', turn_id = NULL WHERE turn_id = ?").run(next.id);
+        db.prepare("DELETE FROM turns WHERE id = ?").run(next.id);
+      }
+      db.prepare("DELETE FROM turns WHERE id = ?").run(userTurn.id);
+    }
+    db.prepare("UPDATE uploads SET status = 'reverted' WHERE id = ?").run(u.id);
+    // A contact created by this upload and now empty goes away too.
+    const left = db.prepare("SELECT COUNT(*) AS n FROM messages m JOIN threads t ON t.id = m.thread_id WHERE t.contact_id = ?").get(u.contact_id) as { n: number };
+    const otherUploads = db.prepare("SELECT COUNT(*) AS n FROM uploads WHERE contact_id = ? AND status = 'done'").get(u.contact_id) as { n: number };
+    if (left.n === 0 && otherUploads.n === 0) {
+      // Children before parents: feedback -> drafts -> turns.
+      for (const t of ["feedback", "drafts", "turns", "memory_items", "profiles", "dossiers"]) db.prepare(`DELETE FROM ${t} WHERE contact_id = ?`).run(u.contact_id);
+      db.prepare("UPDATE uploads SET contact_id = NULL, thread_id = NULL WHERE contact_id = ? OR thread_id IN (SELECT id FROM threads WHERE contact_id = ?)").run(u.contact_id, u.contact_id);
+      db.prepare("DELETE FROM threads WHERE contact_id = ?").run(u.contact_id);
+      db.prepare("DELETE FROM contacts WHERE id = ?").run(u.contact_id);
+      if (getSetting(db, "current_contact_id") === String(u.contact_id)) setSetting(db, "current_contact_id", null);
+    }
+    return { uploadId: u.id, contactName: name, removed };
+  });
 }

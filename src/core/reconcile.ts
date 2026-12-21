@@ -7,7 +7,13 @@ import { similarity } from "./text.ts";
 
 interface DraftRow { id: number; bubbles_json: string }
 
-export interface ReconcileResult { draftId: number; status: "sent_as_is" | "sent_edited" | "replaced" }
+export interface ReconcileResult {
+  draftId: number;
+  status: "sent_as_is" | "sent_edited" | "replaced";
+  /** Every draft this call moved out of 'proposed' (so an undo can put them back). */
+  changed: number[];
+  feedbackId?: number;
+}
 
 export function reconcile(db: DB, contactId: number, myNewTexts: string[]): ReconcileResult | undefined {
   if (!myNewTexts.length) return undefined;
@@ -25,14 +31,22 @@ export function reconcile(db: DB, contactId: number, myNewTexts: string[]): Reco
   const best = scored[0]!;
   const status: ReconcileResult["status"] = best.score >= 0.92 ? "sent_as_is" : best.score >= 0.55 ? "sent_edited" : "replaced";
   const target = status === "replaced" ? scored.find((s) => s.d.id === Math.max(...drafts.map((d) => d.id)))! : best;
+  const changed = drafts.map((d) => d.id);
   db.prepare("UPDATE drafts SET status = ?, sent_json = ? WHERE id = ?").run(status, JSON.stringify(myNewTexts), target.d.id);
   // Other open drafts are now stale.
   db.prepare("UPDATE drafts SET status = 'discarded' WHERE contact_id = ? AND status = 'proposed'").run(contactId);
+  let feedbackId: number | undefined;
   if (status !== "sent_as_is") {
-    db.prepare("INSERT INTO feedback (contact_id, draft_id, kind, payload_json) VALUES (?, ?, ?, ?)").run(
+    feedbackId = Number(db.prepare("INSERT INTO feedback (contact_id, draft_id, kind, payload_json) VALUES (?, ?, ?, ?)").run(
       contactId, target.d.id, status === "sent_edited" ? "edit_pair" : "replaced",
       JSON.stringify({ draft: target.bubbles, sent: myNewTexts }),
-    );
+    ).lastInsertRowid);
   }
-  return { draftId: target.d.id, status };
+  return { draftId: target.d.id, status, changed, feedbackId };
+}
+
+/** Undo what reconcile() did: drafts back to 'proposed', its learning signal removed. */
+export function unreconcile(db: DB, r: Pick<ReconcileResult, "changed" | "feedbackId">): void {
+  if (r.feedbackId) db.prepare("DELETE FROM feedback WHERE id = ?").run(r.feedbackId);
+  for (const id of r.changed) db.prepare("UPDATE drafts SET status = 'proposed', sent_json = NULL WHERE id = ?").run(id);
 }
