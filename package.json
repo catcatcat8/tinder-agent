@@ -1,0 +1,34 @@
+{
+  "name": "tinder-agent",
+  "version": "0.0.1",
+  "private": true,
+  "description": "Personal dating-chat copilot: Telegram bot with long-term memory (prototype stage)",
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "auth:openai": "node scripts/auth-openai.ts",
+    "probe:openai": "node scripts/probe-openai.ts",
+    "probe:anthropic": "node --env-file-if-exists=.env scripts/probe-anthropic.ts",
+    "typecheck": "tsc --noEmit",
+    "import": "node --disable-warning=ExperimentalWarning scripts/import.ts",
+    "test": "vitest run",
+    "analyze": "node --disable-warning=ExperimentalWarning scripts/analyze.ts",
+    "memory": "node --disable-warning=ExperimentalWarning scripts/memory.ts",
+    "start": "node --env-file=.env --disable-warning=ExperimentalWarning src/bot/main.ts"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "^1.23.0",
+    "grammy": "^1.48.0",
+    "jose": "^6.3.1",
+    "node-html-parser": "^9.0.22",
+    "openai": "^7.80.0",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "typescript": "^7.1.2",
+    "vitest": "^5.1.2"
+  }
+}

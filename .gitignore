@@ -1,0 +1,18 @@
+# Personal data and secrets: never commit
+/data/
+/tinder-agent-dataset/
+*.zip
+.env
+.env.*
+!.env.example
+secrets/
+*.sqlite
+*.sqlite-*
+*.db
+
+# Build / deps
+node_modules/
+dist/
+coverage/
+*.log
+/pr_context_temp/

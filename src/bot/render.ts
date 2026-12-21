@@ -1,0 +1,75 @@
+/** Telegram rendering (HTML) and the plain-text copy stored as the assistant turn. */
+import type { TurnResult } from "../core/turn.ts";
+
+export const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+
+export interface Header {
+  name: string;
+  app?: string;
+  isNew?: boolean;
+  added?: number;
+  lastIncoming?: string;
+  notes?: string[];
+}
+
+const short = (s: string, n = 60) => (s.length > n ? s.slice(0, n - 1) + "…" : s);
+
+export function renderTurn(h: Header, r: TurnResult): { html: string; plain: string } {
+  const head = [
+    `💬 <b>${esc(h.name)}</b>`,
+    h.app ? esc(h.app) : "",
+    h.isNew ? "🆕" : "",
+    h.added !== undefined ? (h.added ? `+${h.added} новых${h.lastIncoming ? ` (последнее: «${esc(short(h.lastIncoming))}»)` : ""}` : "новых нет") : "",
+  ].filter(Boolean).join(" · ");
+  const html: string[] = [head];
+  const plain: string[] = [head.replace(/<[^>]+>/g, "")];
+  for (const n of h.notes ?? []) {
+    html.push(`⚠️ <i>${esc(n)}</i>`);
+    plain.push(`⚠️ ${n}`);
+  }
+  for (const t of r.incoming_translation) {
+    html.push(`🌐 «${esc(short(t.text, 80))}» → <i>${esc(t.ru)}</i>`);
+    plain.push(`🌐 «${t.text}» → ${t.ru}`);
+  }
+  if (r.reply.trim()) {
+    html.push("", esc(r.reply.trim()));
+    plain.push("", r.reply.trim());
+  }
+  r.drafts.forEach((d, i) => {
+    if (!d.bubbles.length) return;
+    html.push("");
+    plain.push("");
+    if (d.label || r.drafts.length > 1) {
+      html.push(`<b>${esc(d.label ?? `Вариант ${i + 1}`)}</b>`);
+      plain.push(`[${d.label ?? `Вариант ${i + 1}`}]`);
+    }
+    for (const b of d.bubbles) {
+      html.push(`<code>${esc(b)}</code>`);
+      plain.push(b);
+    }
+    if (d.translation_ru.length) {
+      html.push(`↳ <i>${esc(d.translation_ru.join(" / "))}</i>`);
+      plain.push(`↳ ${d.translation_ru.join(" / ")}`);
+    }
+  });
+  if (r.memory_updates.length) {
+    html.push("", `<i>🧠 запомнил: ${esc(r.memory_updates.map((m) => short(m.text, 50)).join("; "))}</i>`);
+    plain.push("", `🧠 запомнил: ${r.memory_updates.map((m) => m.text).join("; ")}`);
+  }
+  return { html: html.join("\n"), plain: plain.join("\n") };
+}
+
+/** Split long HTML into Telegram-sized chunks on line boundaries. */
+export function chunks(html: string, max = 3900): string[] {
+  const out: string[] = [];
+  let cur = "";
+  for (const line of html.split("\n")) {
+    if (cur.length + line.length + 1 > max && cur) {
+      out.push(cur);
+      cur = "";
+    }
+    cur += (cur ? "\n" : "") + (line.length > max ? line.slice(0, max) : line);
+  }
+  if (cur) out.push(cur);
+  return out;
+}
