@@ -63,6 +63,13 @@ export function renderTurn(h: Header, r: TurnResult): { html: string; plain: str
     html.push("", `<i>🧠 запомнил: ${esc(r.memory_updates.map((m) => short(m.text, 50)).join("; "))}</i>`);
     plain.push("", `🧠 запомнил: ${r.memory_updates.map((m) => m.text).join("; ")}`);
   }
+  if (r.lessons.length) {
+    html.push(`<i>📏 учту во всех чатах: ${esc(r.lessons.map((l) => short(l, 70)).join("; "))}</i>`);
+    plain.push(`📏 учту во всех чатах: ${r.lessons.join("; ")}`);
+  }
+  if (r.obsolete_memory.length) {
+    html.push(`<i>🗂 устарело: ${r.obsolete_memory.length} ${plural(r.obsolete_memory.length, "запись", "записи", "записей")} (/memory)</i>`);
+  }
   return { html: html.join("\n"), plain: plain.join("\n") };
 }
 
@@ -79,4 +86,9 @@ export function chunks(html: string, max = 3900): string[] {
   }
   if (cur) out.push(cur);
   return out;
+}
+
+function plural(n: number, one: string, few: string, many: string): string {
+  const d = n % 10, h = n % 100;
+  return d === 1 && h !== 11 ? one : d >= 2 && d <= 4 && (h < 12 || h > 14) ? few : many;
 }

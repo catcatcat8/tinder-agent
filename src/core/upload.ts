@@ -206,7 +206,7 @@ export function undoLastUpload(db: DB): { uploadId: number; contactName: string;
     const otherUploads = db.prepare("SELECT COUNT(*) AS n FROM uploads WHERE contact_id = ? AND status = 'done'").get(u.contact_id) as { n: number };
     if (left.n === 0 && otherUploads.n === 0) {
       // Children before parents: feedback -> drafts -> turns.
-      for (const t of ["feedback", "drafts", "turns", "memory_items", "profiles", "dossiers"]) db.prepare(`DELETE FROM ${t} WHERE contact_id = ?`).run(u.contact_id);
+      for (const t of ["feedback", "drafts", "summaries", "turns", "memory_items", "profiles", "dossiers"]) db.prepare(`DELETE FROM ${t} WHERE contact_id = ?`).run(u.contact_id);
       db.prepare("UPDATE uploads SET contact_id = NULL, thread_id = NULL WHERE contact_id = ? OR thread_id IN (SELECT id FROM threads WHERE contact_id = ?)").run(u.contact_id, u.contact_id);
       db.prepare("DELETE FROM threads WHERE contact_id = ?").run(u.contact_id);
       db.prepare("DELETE FROM contacts WHERE id = ?").run(u.contact_id);

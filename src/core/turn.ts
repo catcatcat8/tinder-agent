@@ -3,7 +3,7 @@ import { z } from "zod";
 import type { DB } from "../db/db.ts";
 import { callStructured } from "../llm/structured.ts";
 import { buildContactBlock, buildInstructions, discussion } from "./context.ts";
-import { addMemory } from "./memory.ts";
+import { addMemory, activeMemory, supersede } from "./memory.ts";
 import { getSetting } from "./settings.ts";
 import { reconcile } from "./reconcile.ts";
 import { touchContact } from "./contacts.ts";
@@ -14,12 +14,15 @@ export const TurnResult = z.object({
   incoming_translation: z.array(z.object({ text: z.string(), ru: z.string() })),
   memory_updates: z.array(
     z.object({
+      about: z.enum(["her", "me"]),
       kind: z.enum(["fact", "event", "plan", "preference", "interpretation", "hypothesis"]),
       text: z.string(),
       source: z.enum(["user", "chat"]),
       evidence: z.array(z.number().int()),
     }),
   ),
+  lessons: z.array(z.string()),
+  obsolete_memory: z.array(z.number().int()),
   reported_sent: z.array(z.string()),
 });
 export type TurnResult = z.infer<typeof TurnResult>;
@@ -66,8 +69,10 @@ export async function runTurn(db: DB, contactId: number, userText: string, uploa
 
   for (const m of result.memory_updates.slice(0, 5)) {
     const kind = m.source === "chat" && m.kind === "fact" && !m.evidence.length ? "interpretation" : m.kind;
-    addMemory(db, contactId, kind, m.text, m.source === "user" ? "user" : "chat", m.evidence.length ? m.evidence : undefined);
+    addMemory(db, m.about === "me" ? null : contactId, kind, m.text, m.source === "user" ? "user" : "chat", m.evidence.length ? m.evidence : undefined);
   }
+  saveLessons(db, contactId, result.lessons);
+  result.obsolete_memory = retire(db, [contactId, null], result.obsolete_memory);
   if (result.reported_sent.length) recordReportedSent(db, contactId, result.reported_sent);
 
   const draftIds = result.drafts
@@ -102,4 +107,19 @@ export function recordReportedSent(db: DB, contactId: number, texts: string[]): 
     db.prepare("INSERT INTO messages (thread_id, seq, sender, text, status, source) VALUES (?, ?, 'me', ?, 'reported_sent', 'user')").run(t.id, max + i + 1, text),
   );
   reconcile(db, contactId, texts);
+}
+
+/** My criticism turned into rules for every chat (feedback kind "critique"). */
+export function saveLessons(db: DB, contactId: number | null, lessons: string[]): void {
+  for (const text of lessons.slice(0, 3).map((l) => l.trim()).filter(Boolean)) {
+    db.prepare("INSERT INTO feedback (contact_id, kind, payload_json) VALUES (?, 'critique', ?)").run(contactId, JSON.stringify({ text }));
+  }
+}
+
+/** Mark memory items outdated, but only ones that belong to the given people (null = me). Returns the ids retired. */
+export function retire(db: DB, owners: (number | null)[], ids: number[]): number[] {
+  const own = new Set(owners.flatMap((o) => activeMemory(db, o).map((m) => m.id)));
+  const done = [...new Set(ids)].filter((id) => own.has(id));
+  for (const id of done) supersede(db, id);
+  return done;
 }

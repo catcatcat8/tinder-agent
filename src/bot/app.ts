@@ -12,10 +12,14 @@ import { runTurn, saveAssistantTurn, DEFAULT_TURN_MODEL } from "../core/turn.ts"
 import { runGeneral, saveGeneralAssistantTurn } from "../core/general.ts";
 import { currentContactId, getSetting, setSetting } from "../core/settings.ts";
 import { searchByName, getContact, listContacts, createContact, addAlias, type Contact } from "../core/contacts.ts";
-import { activeMemory, addMemory } from "../core/memory.ts";
+import { activeMemory, addMemory, supersede } from "../core/memory.ts";
+import { maintain } from "../core/compact.ts";
+import { buildContactBlock, buildInstructions, discussion } from "../core/context.ts";
+import { est } from "../core/budget.ts";
 import { loadCredentials } from "../auth/openai-oauth.ts";
 import { explainLlmError } from "../llm/structured.ts";
 import { renderTurn, chunks, esc, type Header } from "./render.ts";
+import { latestDossier } from "../core/dossier.ts";
 
 export interface BotOptions {
   token: string;
@@ -26,6 +30,8 @@ export interface BotOptions {
   download?: (bot: Bot, fileId: string, dest: string) => Promise<void>;
   /** Album debounce, ms. */
   batchMs?: number;
+  /** Background upkeep after replies (compaction, dossier refresh). Default on. */
+  maintenance?: boolean;
 }
 
 export const HELP = `Присылай скриншоты переписки или анкеты, можно альбомом. Я пойму, с кем это, сохраню новые сообщения и предложу ответ.
@@ -36,8 +42,10 @@ export const HELP = `Присылай скриншоты переписки ил
 /c имя — переключиться (без имени — список)
 /free — просто поговорить, не про конкретную переписку
 /list — все собеседницы
-/memory [имя] — что я о ней знаю
+/memory [имя] — что я о ней знаю (/memory me — про тебя)
 /remember текст — запомнить факт про текущую собеседницу (/remember me текст — про тебя)
+/forget N — убрать запись №N из памяти (номера в /memory)
+/compact — сжать и обновить контекст сейчас (обычно делаю сам)
 /new имя — завести новую вручную
 /alias имя — добавить другое имя текущей
 /undo — откатить последнюю загрузку скриншотов
@@ -50,6 +58,7 @@ export const COMMANDS = [
   { command: "free", description: "Просто поговорить" },
   { command: "memory", description: "Что я о ней знаю" },
   { command: "remember", description: "Запомнить факт" },
+  { command: "forget", description: "Убрать запись из памяти: /forget N" },
   { command: "undo", description: "Откатить последнюю загрузку" },
   { command: "status", description: "Вход, модель, расход" },
   { command: "help", description: "Как пользоваться" },
@@ -72,6 +81,22 @@ export function createBot(o: BotOptions): { bot: Bot; idle: () => Promise<void> 
   let chain: Promise<unknown> = Promise.resolve();
   function enqueue(fn: () => Promise<void>): void {
     chain = chain.then(fn).catch((e) => console.error("job failed:", (e as Error).message));
+  }
+
+  // ---------- background upkeep: one run at a time, outside the reply queue ----------
+  let upkeep: Promise<unknown> = Promise.resolve();
+  const wanted = new Set<number | null>();
+  function scheduleMaintenance(contactId: number | null): void {
+    if (o.maintenance === false) return;
+    if (wanted.has(contactId)) return;
+    wanted.add(contactId);
+    upkeep = upkeep
+      .then(async () => {
+        wanted.delete(contactId);
+        const done = await maintain(db, contactId);
+        if (done.length) console.log(`upkeep ${contactId ?? "general"}: ${done.join("; ")}`);
+      })
+      .catch((e) => console.error("upkeep failed:", (e as Error).message));
   }
 
   async function withTyping<T>(chatId: number, fn: () => Promise<T>): Promise<T> {
@@ -183,6 +208,7 @@ export function createBot(o: BotOptions): { bot: Bot; idle: () => Promise<void> 
     const { html, plain } = renderTurn(h, turn.result);
     const msgId = await sendHtml(chatId, html, { reply_to: replyTo });
     saveAssistantTurn(db, contactId, plain, msgId, turn.model, turn.draftIds);
+    scheduleMaintenance(contactId);
   }
 
   function switchTo(c: Contact): string {
@@ -302,20 +328,24 @@ export function createBot(o: BotOptions): { bot: Bot; idle: () => Promise<void> 
     return ctx.reply(`Ок, «${alias}» = ${getContact(db, cid)?.name}.`);
   });
 
-  async function showMemory(chatId: number, c: Contact): Promise<void> {
-    const items = activeMemory(db, c.id);
-    const dossier = db.prepare("SELECT json FROM dossiers WHERE contact_id = ? ORDER BY id DESC LIMIT 1").get(c.id) as { json: string } | undefined;
-    const summary = dossier ? (JSON.parse(dossier.json) as { summary_ru: string }).summary_ru : "";
+  function memoryLines(items: ReturnType<typeof activeMemory>): string {
+    return items.map((m) => `<b>${m.id}</b>. [${m.kind}${m.source === "user" ? ", с твоих слов" : ""}] ${esc(m.text)}`).join("\n");
+  }
+
+  async function showMemory(chatId: number, c: Contact | null): Promise<void> {
+    const items = activeMemory(db, c?.id ?? null);
+    const summary = c ? latestDossier(db, c.id)?.d.summary_ru ?? "" : "";
     const html = [
-      `🧠 <b>${esc(c.name)}</b>`,
+      `🧠 <b>${esc(c?.name ?? "Про тебя")}</b>`,
       summary ? `\n<i>${esc(summary)}</i>` : "",
-      items.length ? `\n${items.map((m) => `• [${m.kind}${m.source === "user" ? ", с твоих слов" : ""}] ${esc(m.text)}`).join("\n")}` : "\nОтдельных записей пока нет.",
+      items.length ? `\n${memoryLines(items)}\n\n<i>Убрать запись: /forget номер</i>` : "\nОтдельных записей пока нет.",
     ].join("\n");
     await sendHtml(chatId, html);
   }
 
   bot.command("memory", async (ctx) => {
     const q = ctx.match.trim();
+    if (q === "me" || q === "я") return showMemory(ctx.chat.id, null);
     if (!q) {
       const c = getContact(db, currentContactId(db) ?? -1);
       if (!c) return ctx.reply("Про кого? /memory имя");
@@ -343,6 +373,30 @@ export function createBot(o: BotOptions): { bot: Bot; idle: () => Promise<void> 
     return ctx.reply(`🧠 Запомнил${cid === null ? " про тебя" : ` про ${getContact(db, cid)?.name}`}.`);
   });
 
+  bot.command("forget", async (ctx) => {
+    const id = Number(ctx.match.trim().replace(/^[#№]/, ""));
+    const row = Number.isInteger(id) && id > 0
+      ? (db.prepare("SELECT id, contact_id, text FROM memory_items WHERE id = ? AND status = 'active'").get(id) as { id: number; contact_id: number | null; text: string } | undefined)
+      : undefined;
+    if (!row) return ctx.reply("Напиши: /forget номер (номера видны в /memory). Такой активной записи нет.");
+    supersede(db, row.id);
+    const who = row.contact_id === null ? "про тебя" : `про ${getContact(db, row.contact_id)?.name}`;
+    return ctx.reply(`🗑 Убрал из памяти ${who}: «${row.text.slice(0, 120)}». В базе она осталась с пометкой «устарело».`);
+  });
+
+  bot.command("compact", (ctx) => {
+    const chatId = ctx.chat.id;
+    const cid = currentContactId(db) ?? null;
+    enqueue(async () => {
+      try {
+        const done = await withTyping(chatId, () => maintain(db, cid, true));
+        await sendHtml(chatId, done.length ? `🗜 ${esc(done.join("; "))}.` : "🗜 Нечего сжимать: всё и так помещается целиком.");
+      } catch (e) {
+        await sendHtml(chatId, `❌ ${esc(explainLlmError(e))}`);
+      }
+    });
+  });
+
   bot.command("undo", async (ctx) => {
     const r = undoLastUpload(db);
     return ctx.reply(r ? `↩️ Откатил последнюю загрузку (${r.contactName}): убрал ${r.removed} сообщ.` : "Нечего откатывать.");
@@ -357,6 +411,16 @@ export function createBot(o: BotOptions): { bot: Bot; idle: () => Promise<void> 
     return ctx.reply(`Сейчас: ${getSetting(db, "turn_model") ?? DEFAULT_TURN_MODEL}\nНапример: /model gpt-6.3-astra · /model gpt-6.2-sol`);
   });
 
+  /** Rough size of the next request for the current contact. */
+  function contextSize(): string {
+    const cid = currentContactId(db);
+    if (!cid || !getContact(db, cid)) return "";
+    const base = est(buildInstructions(db));
+    const chat = est(buildContactBlock(db, cid));
+    const disc = discussion(db, cid).reduce((a, x) => a + est(String((x as { content: unknown }).content)), 0);
+    return `Контекст одного запроса сейчас: ~${Math.round((base + chat + disc) / 1000)}k токенов (база ${Math.round(base / 1000)}k, она ${Math.round(chat / 1000)}k, обсуждение ${Math.round(disc / 1000)}k)`;
+  }
+
   bot.command("status", async (ctx) => {
     const creds = await loadCredentials();
     const mins = creds ? Math.round((creds.expires_at - Date.now()) / 60_000) : 0;
@@ -370,7 +434,8 @@ export function createBot(o: BotOptions): { bot: Bot; idle: () => Promise<void> 
         `Модель ответов: ${getSetting(db, "turn_model") ?? DEFAULT_TURN_MODEL}`,
         `За 5 часов: ${usage.n} запросов, ${Math.round(usage.i / 1000)}k токенов на вход, ${Math.round(usage.o / 1000)}k на выход${usage.err ? `, ошибок: ${usage.err}` : ""}`,
         `Сейчас: ${getContact(db, currentContactId(db) ?? -1)?.name ?? "просто болтаем (/free)"}`,
-      ].join("\n"),
+        contextSize(),
+      ].filter(Boolean).join("\n"),
     );
   });
 
@@ -410,6 +475,7 @@ export function createBot(o: BotOptions): { bot: Bot; idle: () => Promise<void> 
           const { html, plain } = renderTurn(GENERAL, g.result);
           const id = await sendHtml(chatId, html, { reply_to: msgId });
           saveGeneralAssistantTurn(db, plain, id, g.model);
+          scheduleMaintenance(null);
           return;
         }
         if (contactId !== currentContactId(db)) setSetting(db, "current_contact_id", String(contactId));
@@ -427,10 +493,13 @@ export function createBot(o: BotOptions): { bot: Bot; idle: () => Promise<void> 
     bot,
     idle: async () => {
       let seen: Promise<unknown>;
+      let seenUpkeep: Promise<unknown>;
       do {
         seen = chain;
+        seenUpkeep = upkeep;
         await seen;
-      } while (seen !== chain);
+        await seenUpkeep;
+      } while (seen !== chain || seenUpkeep !== upkeep);
     },
   };
 }

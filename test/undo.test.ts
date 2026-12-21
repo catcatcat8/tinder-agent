@@ -14,6 +14,7 @@ function seed(db: DB, withOlderMessage = false): { contact: number; upload: numb
   const asst = Number(db.prepare("INSERT INTO turns (contact_id, role, text) VALUES (?, 'assistant', 'reply')").run(contact).lastInsertRowid);
   const draft = Number(db.prepare("INSERT INTO drafts (contact_id, turn_id, bubbles_json) VALUES (?, ?, '[\"hey\"]')").run(contact, asst).lastInsertRowid);
   db.prepare("INSERT INTO feedback (contact_id, draft_id, kind, payload_json) VALUES (?, ?, 'replaced', '{}')").run(contact, draft);
+  db.prepare("INSERT INTO summaries (scope, contact_id, upto_id, text) VALUES ('discussion', ?, ?, 'summary')").run(contact, asst);
   setSetting(db, "current_contact_id", String(contact));
   return { contact, upload };
 }

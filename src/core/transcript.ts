@@ -1,7 +1,7 @@
 /** Render a contact's full history for the model. Message ids are global (messages.id) so the model can cite them. */
 import type { DB } from "../db/db.ts";
 
-export interface Row { id: number; thread_id: number; platform: string; sender: string; text: string; sent_at: string | null; status?: string; gap_before?: number }
+export interface Row { id: number; thread_id: number; platform: string; sender: string; text: string; sent_at: string | null; status?: string; gap_before?: number; hidden_before?: number }
 
 export function contactMessages(db: DB, contactId: number): Row[] {
   return db
@@ -31,9 +31,31 @@ export function renderTranscript(rows: Row[]): string {
       lines.push(`--- ${r.platform} ---`);
       lastPlatform = r.platform;
     }
+    if (r.hidden_before) lines.push(`[…${r.hidden_before} earlier messages not shown here: they are covered by the dossier story above…]`);
     if (r.gap_before) lines.push("[…пропуск: часть переписки не видна…]");
     const flag = r.status === "partial" ? " [обрезано]" : r.status === "reported_sent" ? " [со слов: отправлено]" : "";
     lines.push(`#${r.id} ${t} ${r.sender}${flag}: ${r.text.replace(/\n/g, " ⏎ ")}`);
   }
   return lines.join("\n");
+}
+
+/** One rendered line's cost, for budgeting (same shape as renderTranscript). */
+export function rowCost(r: Row): number {
+  return Math.ceil((r.text.length + 30) / 3);
+}
+
+/** Mark hidden runs on the rows that stay, so the transcript says where something was left out. */
+export function withHiddenMarks(all: Row[], shown: Row[]): Row[] {
+  const keep = new Set(shown.map((r) => r.id));
+  const out: Row[] = [];
+  let hidden = 0;
+  for (const r of all) {
+    if (!keep.has(r.id)) {
+      hidden++;
+      continue;
+    }
+    out.push(hidden ? { ...r, hidden_before: hidden } : r);
+    hidden = 0;
+  }
+  return out;
 }
