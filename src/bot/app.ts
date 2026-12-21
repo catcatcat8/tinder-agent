@@ -166,6 +166,11 @@ export function createBot(o: BotOptions): { bot: Bot; idle: () => Promise<void> 
     addToBatch(ctx, d.file_id, d.mime_type === "image/png" ? "png" : "jpg");
   });
 
+  // Bots get voice as an audio file only (no transcript), and ChatGPT-plan calls take no audio.
+  bot.on(["message:voice", "message:audio", "message:video_note"], (ctx) =>
+    ctx.reply("🎙 Голосовые я не понимаю. Нажми микрофон на клавиатуре (не кнопку голосового) и надиктуй: телефон сам превратит речь в текст."),
+  );
+
   async function handleBatch(b: PendingBatch): Promise<void> {
     try {
       const day = new Date().toISOString().slice(0, 10);
