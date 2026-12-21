@@ -65,7 +65,7 @@ export class BotHarness {
       batchMs: this.batchMs,
       botConfig: {
         botInfo: {
-          id: 1, is_bot: true, first_name: "Wingman", username: "wingman_qa_bot", can_join_groups: false,
+          id: 1, is_bot: true, first_name: "Maramoyki AI", username: "wingman_qa_bot", can_join_groups: false,
           can_read_all_group_messages: false, supports_inline_queries: false, can_connect_to_business: false, has_main_web_app: false,
         } as never,
       },
@@ -116,7 +116,7 @@ export class BotHarness {
       ...this.base(),
       text,
       ...(cmd ? { entities: [{ type: "bot_command", offset: 0, length: cmd.length }] } : {}),
-      ...(replyTo ? { reply_to_message: { message_id: replyTo, date: 0, chat: this.chat, from: { id: 1, is_bot: true, first_name: "Wingman" }, text: "…" } } : {}),
+      ...(replyTo ? { reply_to_message: { message_id: replyTo, date: 0, chat: this.chat, from: { id: 1, is_bot: true, first_name: "Maramoyki AI" }, text: "…" } } : {}),
     };
     await this.bot.handleUpdate({ update_id: this.nextUpdate++, message } as never);
     await this.idle();

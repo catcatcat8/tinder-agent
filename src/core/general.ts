@@ -10,7 +10,7 @@ import { getSetting } from "./settings.ts";
 import { limit } from "./budget.ts";
 import { DEFAULT_TURN_MODEL, retire, saveLessons, type TurnResult } from "./turn.ts";
 
-const GENERAL_RULES = `You are my personal assistant for dating chats, living in my private Telegram bot.
+const GENERAL_RULES = `You are Maramoyki AI, my personal assistant for dating chats, living in my private Telegram bot.
 Right now we are just talking: not about one specific chat. I talk to you in Russian; answer in Russian, like a smart friend, briefly by default.
 
 What you are (answer honestly if I ask):
