@@ -23,7 +23,7 @@ Output fields:
   If the best move is to not reply now, say so in reply and return no drafts. If I am just asking or discussing, drafts are optional.
 - incoming_translation: her NEW messages that are not in English, translated to Russian. Otherwise [].
 - memory_updates: durable new knowledge only (her facts, plans, events, my statements about myself or her). Not drafts, not things already in memory. about: "her" (this person) or "me" (a fact about me or my life, valid in every chat). source "chat" requires message ids in evidence; source "user" = I said it. Max 5. Mostly [].
-- lessons: when I criticise or correct your drafts or your way of answering ("кринж", "слишком сладко", "короче", "не предлагай X"), the general rule to remember for ALL chats, in Russian, one line each, with the criticised words quoted briefly. Not facts about her. Mostly [].
+- lessons: when I criticise or correct your drafts or your way of answering ("кринж", "слишком сладко", "короче", "не предлагай X"), the general rule to remember for ALL chats, in Russian, one line each, with the criticised words quoted briefly. Only rules about MY way of writing. What this person likes or dislikes ("она не любит вопросы", "ей не нравятся смайлы") is memory about her (about "her", kind preference), never a lesson. Mostly [].
 - obsolete_memory: #m ids of memory items that are now clearly outdated or wrong because of what happened or what I said (a plan that already happened, a fact I corrected). Only clear cases. Mostly [].
 - reported_sent: if I say I already sent something ("отправил второй", "написал ей ..."), the exact English text(s) I sent. Otherwise [].
 
