@@ -1,6 +1,8 @@
 /**
  * DraftReconciler: which proposed drafts did I actually send? Compares my new messages (from screenshots
  * or "I sent ...") with the latest proposed drafts. Edit pairs become learning signals.
+ * A message that does not resemble any draft is NOT treated as "wrote my own instead": it may be about
+ * something else entirely (hours later, a new topic). Those drafts are just closed, nothing is learned.
  */
 import type { DB } from "../db/db.ts";
 import { similarity, wordSimilarity } from "./text.ts";
@@ -9,7 +11,7 @@ interface DraftRow { id: number; bubbles_json: string }
 
 export interface ReconcileResult {
   draftId: number;
-  status: "sent_as_is" | "sent_edited" | "replaced";
+  status: "sent_as_is" | "sent_edited" | "unused";
   /** Every draft this call moved out of 'proposed' (so an undo can put them back). */
   changed: number[];
   feedbackId?: number;
@@ -29,17 +31,20 @@ export function reconcile(db: DB, contactId: number, myNewTexts: string[]): Reco
     })
     .sort((a, b) => b.score - a.score);
   const best = scored[0]!;
-  const status: ReconcileResult["status"] = best.score >= 0.92 ? "sent_as_is" : best.score >= 0.55 ? "sent_edited" : "replaced";
-  const target = status === "replaced" ? scored.find((s) => s.d.id === Math.max(...drafts.map((d) => d.id)))! : best;
   const changed = drafts.map((d) => d.id);
+  if (best.score < 0.55) {
+    db.prepare("UPDATE drafts SET status = 'discarded' WHERE contact_id = ? AND status = 'proposed'").run(contactId);
+    return { draftId: best.d.id, status: "unused", changed };
+  }
+  const status: ReconcileResult["status"] = best.score >= 0.92 ? "sent_as_is" : "sent_edited";
+  const target = best;
   db.prepare("UPDATE drafts SET status = ?, sent_json = ? WHERE id = ?").run(status, JSON.stringify(myNewTexts), target.d.id);
   // Other open drafts are now stale.
   db.prepare("UPDATE drafts SET status = 'discarded' WHERE contact_id = ? AND status = 'proposed'").run(contactId);
   let feedbackId: number | undefined;
-  if (status !== "sent_as_is") {
-    feedbackId = Number(db.prepare("INSERT INTO feedback (contact_id, draft_id, kind, payload_json) VALUES (?, ?, ?, ?)").run(
-      contactId, target.d.id, status === "sent_edited" ? "edit_pair" : "replaced",
-      JSON.stringify({ draft: target.bubbles, sent: myNewTexts }),
+  if (status === "sent_edited") {
+    feedbackId = Number(db.prepare("INSERT INTO feedback (contact_id, draft_id, kind, payload_json) VALUES (?, ?, 'edit_pair', ?)").run(
+      contactId, target.d.id, JSON.stringify({ draft: target.bubbles, sent: myNewTexts }),
     ).lastInsertRowid);
   }
   return { draftId: target.d.id, status, changed, feedbackId };

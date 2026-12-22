@@ -98,4 +98,13 @@ describe("small things from the same report", () => {
     const r = reconcile(db, contact, ["Oh poor 😢 Are u feeling any better now?", "I was sick all last week too, still on antibiotics."]);
     expect(r?.status).toBe("sent_edited");
   });
+  it("an unrelated message later is not learned as 'wrote my own instead'", async () => {
+    const { reconcile } = await import("../src/core/reconcile.ts");
+    const db = openDb(":memory:");
+    const { contact } = thread(db, "Lina", [["her", "maybe dinner tonight?"]]);
+    db.prepare("INSERT INTO drafts (contact_id, bubbles_json) VALUES (?, ?)").run(contact, JSON.stringify(["Hey, are u still up for dinner today?"]));
+    expect(reconcile(db, contact, ["How was your day"])?.status).toBe("unused");
+    expect(db.prepare("SELECT COUNT(*) AS n FROM feedback").get()).toEqual({ n: 0 });
+    expect(db.prepare("SELECT status FROM drafts").get()).toEqual({ status: "discarded" });
+  });
 });

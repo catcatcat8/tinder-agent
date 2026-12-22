@@ -160,7 +160,7 @@ export async function processUpload(db: DB, uploadId: number, forced?: { contact
   let rec: ReconcileResult | undefined;
   if (myNew.length) rec = reconcile(db, contactId, myNew);
   const recNote = rec
-    ? { sent_as_is: "вижу, что ты отправил мой черновик как есть", sent_edited: "вижу, что ты отправил черновик с правкой — запомнил разницу", replaced: "вижу, что ты написал своё вместо черновика — запомнил" }[rec.status]
+    ? { sent_as_is: "вижу, что ты отправил мой черновик как есть", sent_edited: "вижу, что ты отправил черновик с правкой — запомнил разницу", unused: undefined }[rec.status]
     : undefined;
   if (recNote) notes.push(`✍️ ${recNote}`);
 
