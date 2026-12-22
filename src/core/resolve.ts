@@ -5,6 +5,7 @@
 import type { DB } from "../db/db.ts";
 import { listContacts, namesOf, nameMatches, findByName, type Contact } from "./contacts.ts";
 import { isSubstantive, normalize, similarity } from "./text.ts";
+import { getSetting } from "./settings.ts";
 
 export type Resolution =
   | { kind: "contact"; contactId: number; reason: string }
@@ -66,7 +67,17 @@ export function resolveContact(
     const need = substantive.length === 1 ? 1 : 2;
     const top = scored[0];
     if (top && top.n >= need && (!scored[1] || scored[1].n < top.n)) return { kind: "contact", contactId: top.c.id, reason: `совпало ${top.n} сообщ.` };
-    if (top && scored[1] && scored[1].n === top.n) return { kind: "ask", candidates: scored.slice(0, 4).map((x) => x.c), name: group.header_name, reason: "совпадения с несколькими" };
+    if (top && scored[1] && scored[1].n === top.n) {
+      // A tie on common lines ("How are you"): the chat header's name decides, if it points to one of them.
+      const tied = scored.filter((x) => x.n === top.n).map((x) => x.c);
+      if (group.header_name) {
+        const named = tied.filter((c) => namesOf(db, c).some((n) => nameMatches(n, group.header_name!)));
+        if (named.length === 1) return { kind: "contact", contactId: named[0]!.id, reason: "по имени среди совпавших" };
+      }
+      const cur = Number(getSetting(db, "current_contact_id"));
+      const ordered = [...tied.filter((c) => c.id === cur), ...tied.filter((c) => c.id !== cur)];
+      return { kind: "ask", candidates: ordered.slice(0, 4), name: group.header_name, reason: "одинаковые фразы есть в нескольких переписках" };
+    }
   }
   // 3. Name (+ app).
   if (group.header_name) {

@@ -3,7 +3,7 @@
  * or "I sent ...") with the latest proposed drafts. Edit pairs become learning signals.
  */
 import type { DB } from "../db/db.ts";
-import { similarity } from "./text.ts";
+import { similarity, wordSimilarity } from "./text.ts";
 
 interface DraftRow { id: number; bubbles_json: string }
 
@@ -25,7 +25,7 @@ export function reconcile(db: DB, contactId: number, myNewTexts: string[]): Reco
   const scored = drafts
     .map((d) => {
       const bubbles = JSON.parse(d.bubbles_json) as string[];
-      return { d, bubbles, score: similarity(bubbles.join("\n"), sent) };
+      return { d, bubbles, score: Math.max(similarity(bubbles.join("\n"), sent), Math.min(wordSimilarity(bubbles.join(" "), sent), 0.9)) };
     })
     .sort((a, b) => b.score - a.score);
   const best = scored[0]!;

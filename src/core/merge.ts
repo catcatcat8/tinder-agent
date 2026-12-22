@@ -69,6 +69,9 @@ export interface MergeResult {
   matched: number;
   /** Incoming messages dropped because they conflicted with stored ones in the overlap. */
   ignored: number;
+  ignoredMsgs: Msg[];
+  /** Stored "I sent ..." messages that the screenshot contradicts (it shows something else there): to delete. */
+  dropped: Msg[];
   gap: boolean;
 }
 
@@ -85,26 +88,32 @@ export function mergeMessages(base: Msg[], inc: Msg[]): MergeResult {
   const pairs = align(base, inc).filter(([i, j]) => sameMessage(inc[i]!, base[j]!));
   const matched = pairs.filter(([i, j]) => isSubstantive(inc[i]!.text) || isSubstantive(base[j]!.text)).length;
 
-  if (!base.length) return { items: inc.map((x) => asNew(x)), added: inc.length, matched: 0, ignored: 0, gap: false };
+  if (!base.length) return { items: inc.map((x) => asNew(x)), added: inc.length, matched: 0, ignored: 0, ignoredMsgs: [], dropped: [], gap: false };
   if (!matched) {
-    return { items: [...base.map(asOld), ...inc.map((x, k) => asNew(x, k === 0))], added: inc.length, matched: 0, ignored: 0, gap: true };
+    return { items: [...base.map(asOld), ...inc.map((x, k) => asNew(x, k === 0))], added: inc.length, matched: 0, ignored: 0, ignoredMsgs: [], dropped: [], gap: true };
   }
 
   const items: MergedItem[] = [];
-  let ignored = 0;
+  const dropped: Msg[] = [];
+  const ignoredMsgs: Msg[] = [];
+  // Stored messages that are only my words ("I sent ...") yield to what a screenshot shows in the same place.
+  const onlyReported = (xs: Msg[]) => xs.length > 0 && xs.every((b) => b.reported);
   let bi = 0;
   let ii = 0;
   pairs.forEach(([pi, pj], k) => {
     const baseBetween = base.slice(bi, pj);
     const incBetween = inc.slice(ii, pi);
     if (k === 0) {
+      // Above the first match with older history stored: the screen's cut-off top edge, the stored version stays.
       if (pj === 0) items.push(...incBetween.map((x) => asNew(x)));
-      else ignored += incBetween.length;
       items.push(...baseBetween.map(asOld));
+    } else if (incBetween.length && onlyReported(baseBetween)) {
+      dropped.push(...baseBetween);
+      items.push(...incBetween.map((x) => asNew(x)));
     } else {
       items.push(...baseBetween.map(asOld));
       if (!baseBetween.length) items.push(...incBetween.map((x) => asNew(x)));
-      else ignored += incBetween.length;
+      else ignoredMsgs.push(...incBetween);
     }
     const b = base[pj]!;
     const x = inc[pi]!;
@@ -113,10 +122,17 @@ export function mergeMessages(base: Msg[], inc: Msg[]): MergeResult {
     bi = pj + 1;
     ii = pi + 1;
   });
-  items.push(...base.slice(bi).map(asOld));
-  if (bi === base.length) items.push(...inc.slice(ii).map((x) => asNew(x)));
-  else ignored += inc.length - ii;
-  return { items, added: items.filter((x) => x.isNew).length, matched, ignored, gap: false };
+  const baseRest = base.slice(bi);
+  const incRest = inc.slice(ii);
+  if (!baseRest.length) items.push(...incRest.map((x) => asNew(x)));
+  else if (incRest.length && onlyReported(baseRest)) {
+    dropped.push(...baseRest);
+    items.push(...incRest.map((x) => asNew(x)));
+  } else {
+    items.push(...baseRest.map(asOld));
+    ignoredMsgs.push(...incRest);
+  }
+  return { items, added: items.filter((x) => x.isNew).length, matched, ignored: ignoredMsgs.length, ignoredMsgs, dropped, gap: false };
 }
 
 /** Merge several screenshots of one chat (in order) into one sequence. */
@@ -140,6 +156,8 @@ export function threadMessages(db: DB, threadId: number): (Msg & { id: number; s
 
 export interface ApplyResult extends MergeResult {
   newIds: number[];
+  /** Full rows of deleted "I sent ..." messages, so /undo can put them back. */
+  droppedRows: Record<string, unknown>[];
 }
 
 /** Merge into a stored thread and write the result. `source_ref` = upload id, so /undo can remove it. */
@@ -158,6 +176,10 @@ export function mergeIntoThread(db: DB, threadId: number, inc: Msg[], sourceRef:
       }
     }
     const items = [...stored.slice(0, offset).map((s) => ({ ...s, isNew: false }) as MergedItem), ...res.items];
+    const droppedRows = res.dropped
+      .map((d) => db.prepare("SELECT * FROM messages WHERE id = ?").get(d.id!) as Record<string, unknown> | undefined)
+      .filter((r): r is Record<string, unknown> => !!r);
+    for (const r of droppedRows) db.prepare("DELETE FROM messages WHERE id = ?").run(r.id as number);
 
     const ins = db.prepare(
       `INSERT INTO messages (thread_id, seq, sender, text, kind, sent_at, status, source, source_ref, gap_before)
@@ -188,6 +210,6 @@ export function mergeIntoThread(db: DB, threadId: number, inc: Msg[], sourceRef:
       }
       k = e;
     }
-    return { ...res, newIds };
+    return { ...res, newIds, droppedRows };
   });
 }

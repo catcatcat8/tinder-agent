@@ -25,8 +25,10 @@ export function renderTurn(h: Header, r: TurnResult): { html: string; plain: str
   const html: string[] = [head];
   const plain: string[] = [head.replace(/<[^>]+>/g, "")];
   for (const n of h.notes ?? []) {
-    html.push(`⚠️ <i>${esc(n)}</i>`);
-    plain.push(`⚠️ ${n}`);
+    // A note may bring its own icon (✍️ for what I learned); otherwise it is a warning.
+    const [icon, text] = /^\p{Extended_Pictographic}/u.test(n) ? [n.split(" ")[0]!, n.slice(n.indexOf(" ") + 1)] : ["⚠️", n];
+    html.push(`${icon} <i>${esc(text)}</i>`);
+    plain.push(`${icon} ${text}`);
   }
   for (const t of r.incoming_translation) {
     html.push(`🌐 «${esc(short(t.text, 80))}» → <i>${esc(t.ru)}</i>`);

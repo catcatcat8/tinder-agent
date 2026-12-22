@@ -1,5 +1,6 @@
 /** One assistant turn about the current contact: reply to me + drafts + memory updates. */
 import { z } from "zod";
+import { similarity } from "./text.ts";
 import type { DB } from "../db/db.ts";
 import { callStructured } from "../llm/structured.ts";
 import { buildContactBlock, buildInstructions, discussion } from "./context.ts";
@@ -103,10 +104,19 @@ export function recordReportedSent(db: DB, contactId: number, texts: string[]): 
   ).get(contactId) as { id: number } | undefined;
   if (!t) return;
   const max = (db.prepare("SELECT COALESCE(MAX(seq), 0) AS s FROM messages WHERE thread_id = ?").get(t.id) as { s: number }).s;
-  texts.forEach((text, i) =>
+  // Already in the history (seen on a screenshot or reported before): my latest messages after her last one.
+  const tail = db.prepare("SELECT sender, text FROM messages WHERE thread_id = ? ORDER BY seq DESC LIMIT 15").all(t.id) as { sender: string; text: string }[];
+  const mine: string[] = [];
+  for (const m of tail) {
+    if (m.sender === "her") break;
+    if (m.sender === "me") mine.push(m.text);
+  }
+  const fresh = texts.filter((x) => !mine.some((m) => similarity(m, x) >= 0.9));
+  if (!fresh.length) return;
+  fresh.forEach((text, i) =>
     db.prepare("INSERT INTO messages (thread_id, seq, sender, text, status, source) VALUES (?, ?, 'me', ?, 'reported_sent', 'user')").run(t.id, max + i + 1, text),
   );
-  reconcile(db, contactId, texts);
+  reconcile(db, contactId, fresh);
 }
 
 /** My criticism turned into rules for every chat (feedback kind "critique"). */

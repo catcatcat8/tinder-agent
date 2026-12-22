@@ -37,6 +37,24 @@ export function similarity(a: string, b: string): number {
   return 1 - levenshtein(x, y) / Math.max(x.length, y.length);
 }
 
+/** Word overlap (Dice on word multisets): survives reordered or merged bubbles, unlike edit distance. */
+export function wordSimilarity(a: string, b: string): number {
+  const wa = normalize(a).split(" ").filter(Boolean);
+  const wb = normalize(b).split(" ").filter(Boolean);
+  if (!wa.length && !wb.length) return 1;
+  const left = new Map<string, number>();
+  for (const w of wa) left.set(w, (left.get(w) ?? 0) + 1);
+  let common = 0;
+  for (const w of wb) {
+    const n = left.get(w) ?? 0;
+    if (n > 0) {
+      common++;
+      left.set(w, n - 1);
+    }
+  }
+  return (2 * common) / (wa.length + wb.length);
+}
+
 /** Is `part` (a cut-off bubble) the beginning of `full`? */
 export function isPrefixOf(part: string, full: string): boolean {
   const p = normalize(part);

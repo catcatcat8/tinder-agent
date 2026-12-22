@@ -2,7 +2,7 @@
 import { tx, type DB } from "../db/db.ts";
 import { extractScreens, type Extraction, type Screenshot } from "./extract.ts";
 import { resolveContact, pickThread } from "./resolve.ts";
-import { createContact, getContact, threadFor, type Contact } from "./contacts.ts";
+import { addAlias, createContact, getContact, namesOf, nameMatches, threadFor, type Contact } from "./contacts.ts";
 import { mergeIntoThread, mergeScreens, type Msg } from "./merge.ts";
 import { reconcile, unreconcile, type ReconcileResult } from "./reconcile.ts";
 import { runTurn, type TurnOutcome } from "./turn.ts";
@@ -104,7 +104,12 @@ export async function processUpload(db: DB, uploadId: number, forced?: { contact
 
   let contactId: number;
   let isNewContact = false;
-  if (forced && "contactId" in forced) contactId = forced.contactId;
+  if (forced && "contactId" in forced) {
+    contactId = forced.contactId;
+    // I said who she is: remember the name from the chat header, so next time no question.
+    const c = getContact(db, contactId);
+    if (c && header && !namesOf(db, c).some((n) => nameMatches(n, header))) addAlias(db, contactId, header);
+  }
   else if (forced && "newName" in forced) {
     contactId = createContact(db, forced.newName);
     isNewContact = true;
@@ -129,12 +134,16 @@ export async function processUpload(db: DB, uploadId: number, forced?: { contact
   let added = 0;
   let newIds: number[] = [];
   let gap = false;
+  let ignoredMsgs: Msg[] = [];
+  let droppedRows: Record<string, unknown>[] = [];
   const lastSeqBefore = (db.prepare("SELECT MAX(seq) AS s FROM messages WHERE thread_id = ?").get(threadId) as { s: number | null }).s;
   if (incoming.length) {
     const res = mergeIntoThread(db, threadId, incoming, `upload:${uploadId}`);
     added = res.added;
     newIds = res.newIds;
     gap = res.gap;
+    ignoredMsgs = res.ignoredMsgs;
+    droppedRows = res.droppedRows;
     if (res.gap) notes.push("не нашёл пересечения с сохранённой перепиской — добавил после разрыва. Если это более ранняя история, /undo");
     if (res.ignored) notes.push(`${res.ignored} сообщ. не совпали с сохранёнными в той же части переписки — оставил сохранённые`);
   }
@@ -153,10 +162,10 @@ export async function processUpload(db: DB, uploadId: number, forced?: { contact
   const recNote = rec
     ? { sent_as_is: "вижу, что ты отправил мой черновик как есть", sent_edited: "вижу, что ты отправил черновик с правкой — запомнил разницу", replaced: "вижу, что ты написал своё вместо черновика — запомнил" }[rec.status]
     : undefined;
-  if (recNote) notes.push(recNote);
+  if (recNote) notes.push(`✍️ ${recNote}`);
 
   db.prepare("UPDATE uploads SET status = 'done', contact_id = ?, thread_id = ?, stats_json = ? WHERE id = ?").run(
-    contactId, threadId, JSON.stringify({ added, newIds, reconciled: rec ? { changed: rec.changed, feedbackId: rec.feedbackId } : undefined }), uploadId,
+    contactId, threadId, JSON.stringify({ added, newIds, dropped: droppedRows.length ? droppedRows : undefined, reconciled: rec ? { changed: rec.changed, feedbackId: rec.feedbackId } : undefined }), uploadId,
   );
   setSetting(db, "current_contact_id", String(contactId));
 
@@ -168,7 +177,12 @@ export async function processUpload(db: DB, uploadId: number, forced?: { contact
     incoming.length
       ? added
         ? `Новых сообщений: ${added} (${added_rows.map((m) => `#${m.id}`).join(", ")}).`
-        : "Новых сообщений нет (всё уже было)."
+        : ignoredMsgs.length
+          ? "Новых сообщений в историю не добавлено."
+          : "Новых сообщений нет (всё уже было)."
+      : "",
+    ignoredMsgs.length
+      ? `На скриншоте есть сообщения, которые не сошлись с сохранённой историей в том же месте, поэтому в историю они не попали. Вот что на скрине (учитывай их, но помни, что они не сохранены):\n${ignoredMsgs.map((m) => `${m.sender === "me" ? "Я" : m.sender === "her" ? "Она" : "Система"}: ${m.text}`).join("\n")}`
       : "",
     hasProfile ? "На скриншотах есть анкета (см. Profile)." : "",
     recNote ? `Сверка черновиков: ${recNote}.` : "",
@@ -184,12 +198,17 @@ export async function processUpload(db: DB, uploadId: number, forced?: { contact
 export function undoLastUpload(db: DB): { uploadId: number; contactName: string; removed: number } | undefined {
   const u = db.prepare("SELECT id, contact_id, stats_json FROM uploads WHERE status = 'done' ORDER BY id DESC LIMIT 1").get() as { id: number; contact_id: number; stats_json: string | null } | undefined;
   if (!u) return undefined;
-  const stats = u.stats_json ? (JSON.parse(u.stats_json) as { reconciled?: { changed: number[]; feedbackId?: number } }) : {};
+  const stats = u.stats_json ? (JSON.parse(u.stats_json) as { reconciled?: { changed: number[]; feedbackId?: number }; dropped?: Record<string, unknown>[] }) : {};
   const name = getContact(db, u.contact_id)?.name ?? "?";
   // All or nothing: a half-undone upload would leave the history inconsistent.
   return tx(db, () => {
     if (stats.reconciled) unreconcile(db, stats.reconciled);
     const removed = Number(db.prepare("DELETE FROM messages WHERE source_ref = ?").run(`upload:${u.id}`).changes);
+    // "I sent ..." messages this upload replaced: put them back as they were.
+    for (const r of stats.dropped ?? []) {
+      const cols = Object.keys(r);
+      db.prepare(`INSERT OR IGNORE INTO messages (${cols.join(", ")}) VALUES (${cols.map(() => "?").join(", ")})`).run(...(cols.map((k) => r[k]) as (string | number | null)[]));
+    }
     db.prepare("DELETE FROM profiles WHERE upload_id = ?").run(u.id);
     const userTurn = db.prepare("SELECT id FROM turns WHERE upload_id = ? ORDER BY id LIMIT 1").get(u.id) as { id: number } | undefined;
     if (userTurn) {
